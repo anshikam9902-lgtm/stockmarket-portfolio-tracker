@@ -60,6 +60,9 @@ describe('POST /api/transactions', () => {
             { ...valid, tickerSymbol: 'AAPL; DROP' },
             { ...valid, tradeDate: 'not-a-date' },
             { ...valid, tradeDate: '2099-01-01' },
+            { ...valid, tradeDate: '1' }, // Date() would happily parse this as year 2001
+            { ...valid, tradeDate: 'Nov 5 2026' },
+            { ...valid, tradeDate: '11/05/2026' },
             { ...valid, tickerSymbol: { $ne: null } },
         ]) {
             const res = await request(app).post('/api/transactions').set(auth()).send(bad);

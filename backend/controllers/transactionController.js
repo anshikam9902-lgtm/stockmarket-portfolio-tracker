@@ -1,6 +1,7 @@
 const Transaction = require('../models/Transaction');
 const AppError = require('../utils/AppError');
 const { findPositionViolation, describeViolation } = require('../utils/portfolio');
+const { withUserLock } = require('../utils/userLock');
 
 /**
  * Make sure a user's history for one ticker never goes short.
@@ -45,17 +46,23 @@ exports.addTransaction = async (req, res) => {
     const body = req.valid.body;
     const tx = { ...body, tradeDate: body.tradeDate ?? new Date() };
 
-    if (tx.transactionType === 'SELL') {
-        await assertValidPositions(req.user._id, tx.tickerSymbol, { extra: tx });
-    }
-
-    const transaction = await Transaction.create({ userId: req.user._id, ...tx });
+    // The check and the write must not interleave with another request from
+    // the same user, or two SELLs could both pass the check and oversell.
+    const transaction = await withUserLock(String(req.user._id), async () => {
+        if (tx.transactionType === 'SELL') {
+            await assertValidPositions(req.user._id, tx.tickerSymbol, { extra: tx });
+        }
+        return Transaction.create({ userId: req.user._id, ...tx });
+    });
     res.status(201).json(transaction);
 };
 
 // @desc    Edit a transaction
 // @route   PATCH /api/transactions/:id
-exports.updateTransaction = async (req, res) => {
+exports.updateTransaction = (req, res) =>
+    withUserLock(String(req.user._id), () => updateTransactionLocked(req, res));
+
+const updateTransactionLocked = async (req, res) => {
     const doc = await Transaction.findOne({ _id: req.valid.params.id, userId: req.user._id });
     if (!doc) throw new AppError('Transaction not found', 404);
 
@@ -81,7 +88,10 @@ exports.updateTransaction = async (req, res) => {
 
 // @desc    Delete a transaction
 // @route   DELETE /api/transactions/:id
-exports.deleteTransaction = async (req, res) => {
+exports.deleteTransaction = (req, res) =>
+    withUserLock(String(req.user._id), () => deleteTransactionLocked(req, res));
+
+const deleteTransactionLocked = async (req, res) => {
     const doc = await Transaction.findOne({ _id: req.valid.params.id, userId: req.user._id });
     if (!doc) throw new AppError('Transaction not found', 404);
 

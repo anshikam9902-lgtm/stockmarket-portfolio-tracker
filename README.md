@@ -1,22 +1,68 @@
-# Stock Portfolio App
+# SYNAPSE // Stock Portfolio Tracker
 
-Backend REST API for recording stock transactions and tracking holdings, cost basis and profit/loss.
-Stack: Node.js (>=20), Express 5, MongoDB (Mongoose), JWT auth, Zod validation.
+A portfolio tracker with a neon "quant terminal" frontend and a REST API backend.
 
-## Run locally
+- **Frontend** (repo root: `index.html`, `app.js`, `api.js`, `config.js`, `styles.css`): plain HTML/CSS/JS, no build step.
+- **Backend** (`backend/`): Node.js (>=20), Express 5, MongoDB (Mongoose), JWT auth, Zod validation.
 
+> **Prices are simulated.** The market feed is a random walk, not live quotes. The risk panel (Sharpe, Sortino, Beta, VaR) and the "neural regime" card are illustrative formulas, not calculations from real return history. Use this to track and practise, not to make investment decisions.
+
+## How the two parts fit together
+
+```
+ browser (http://localhost:8080)                backend (http://localhost:5000)
+ ┌───────────────────────────────┐   JSON/JWT   ┌──────────────────────────────┐
+ │ index.html + app.js + api.js  │ ───────────► │ /api/auth      register/login │
+ │  • sign in / create account   │              │ /api/transactions  BUY / SELL │
+ │  • place BUY / SELL orders    │ ◄─────────── │ /api/portfolio  holdings, P/L │
+ │  • simulated prices           │              │            │                  │
+ └───────────────────────────────┘              │         MongoDB               │
+                                                └──────────────────────────────┘
+```
+
+Two modes, chosen on the sign-in screen:
+
+| | **Account mode** (signed in) | **Demo mode** |
+|---|---|---|
+| Trades, holdings, average cost, realised P/L | Stored on the server; the server enforces "you can't sell what you don't own" | Stored only in this browser (`localStorage`) |
+| Cash balance | Derived in the browser: starting capital ($100,000) + deposits − withdrawals − buys + sells. The server has no cash concept, so deposits/withdrawals stay in this browser | Local |
+| Presets, JSON import | Disabled (trades live on the server) | Available |
+| Backend needed | Yes | No |
+
+Execution prices come from the simulated feed at the moment you place the order, and are saved with the trade.
+
+## Run it
+
+You need Node.js 20+, Python 3, and a MongoDB database (a free MongoDB Atlas cluster works).
+
+**1. Backend**
 ```bash
 cd backend
 npm install
-cp .env.example .env     # then fill in MONGO_URI and JWT_SECRET
-npm run dev              # or: npm start
-npm test
+cp .env.example .env     # fill in MONGO_URI and JWT_SECRET
+npm run dev              # listens on http://localhost:5000
 ```
-
 Generate a JWT secret (min 32 chars):
 `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`
+Never commit `.env` (it is git-ignored).
 
-**Never commit `.env`.** It is git-ignored; use `.env.example` as the template.
+**2. Frontend** (second terminal, from the repo root)
+```bash
+python server.py         # serves http://localhost:8080
+```
+Open <http://localhost:8080>, create an account, and place an order.
+
+Opening `index.html` directly from disk (`file://`) only works in demo mode, because the backend does not allow requests from `file://`.
+
+**Using different ports or hosts**
+- Backend URL the frontend calls: edit `apiBase` in `config.js`.
+- Pages the backend will accept requests from: set `CORS_ORIGIN` in `backend/.env` (comma separated). The default already includes `http://localhost:8080` and `http://127.0.0.1:8080`.
+- If the sign-in screen says "Cannot reach the server", the backend isn't running or this page's origin is missing from `CORS_ORIGIN`.
+
+**Tests**
+```bash
+cd backend && npm test
+```
 
 ## API
 
@@ -35,90 +81,26 @@ All `/api/transactions` and `/api/portfolio` routes need `Authorization: Bearer 
 | GET | `/health` | Liveness + DB status |
 
 Rules enforced by the API:
-- A SELL (or an edit/delete) that would leave a ticker with a negative position at any point in time is rejected with `422`.
-- `quantity` may be fractional; `quantity` and `executionPrice` must be > 0; `tradeDate` can be back-dated but not in the future.
-- Cost basis uses the weighted **average cost** method. Fees and taxes are not modelled.
+- A SELL (or an edit/delete) that would leave a ticker with a negative position at any point in time is rejected with `422`. Writes for one user are processed one at a time, so two simultaneous SELLs cannot both pass the check.
+- `quantity` may be fractional; `quantity` and `executionPrice` must be > 0.
+- `tradeDate` must be an ISO date (`2026-11-17` or `2026-11-17T09:30:00Z`). It can be back-dated but not in the future.
+- `tickerSymbol` allows letters, digits and `. & ^ = - /` (so `BRK.B`, `RELIANCE.NS`, `BTC/USD` work).
+- Cost basis uses the weighted **average cost** method. Fees and taxes are not modelled. Totals add amounts as given, so keep one portfolio in one currency.
 
-## Configuration
+## Known limitations
 
-See `.env.example`. Notable settings: `CORS_ORIGIN` (allowed browser origins), `TRUST_PROXY` (set to `1` behind a reverse proxy so rate limiting sees real client IPs), `JWT_EXPIRES_IN`, `BCRYPT_ROUNDS`.
-# SYNAPSE // QUANT TERMINAL (v4.8.2-PROD)
-### High-Frequency Algorithmic Stock Market Portfolio Tracker
+- The per-user write lock lives in one server process. If you run several backend instances, replace it with a MongoDB transaction.
+- Cash (starting capital, deposits, withdrawals) is not stored on the server, so it is per-browser.
+- Prices, risk metrics and the "neural" panels are simulated (see the note at the top).
+- No password reset, profile edit or account deletion endpoints yet.
 
-A high-performance stock market portfolio tracker and quantitative execution HUD designed strictly according to the **Cyber Terminal Neon** specification.
+## Frontend features
 
----
+- **Market simulation**: Brownian-motion price ticks across stocks, ETFs and crypto, with speed controls (`PAUSE`, `1X`, `5X`, `10X`) and a scrolling ticker tape.
+- **Charts**: candlestick and area modes, 1D to ALL timeframes, SMA/EMA, Bollinger, RSI, and an illustrative forecast cone.
+- **Execution**: fast order pad, full order modal, simulated Level-2 order book.
+- **Portfolio tools**: holdings ledger, allocation donut, stress scenarios, rebalance matrix, dividend radar, simple strategy backtester.
+- **Sentinel alerts**: price triggers with synthesised Web Audio alarms (toggle `SFX`).
+- **Demo data**: three presets and a clean slate; JSON backup/restore and CSV audit export.
 
-## ⚡ Quick Start
-
-### Option 1: Direct Browser Launch (Zero dependencies required)
-Simply double-click **`index.html`** or drag it into any modern web browser (Google Chrome, Edge, Brave, Safari, Firefox).
-
-### Option 2: Local HTTP Server (Python)
-Run the included python development server:
-```bash
-python server.py
-```
-This automatically serves the terminal at `http://localhost:8080` with cache-free live reloading.
-
----
-
-## 🖥️ System Architecture & Features
-
-### 1. High-Frequency Real-Time Market Simulation
-- **Live Tick Engine**: Stochastic Brownian motion with micro-shocks updating prices in real-time across stocks, ETFs, and crypto pairs.
-- **Microsecond Price Flashes**: Dynamic green (`#00F5A0`) and red (`#FF3366`) flash pulses on price ticks across the Watchlist, Holdings, Order Book, and Top Ticker Tape.
-- **Simulation Speed Controls**: `PAUSE`, `1X (Real-time)`, `5X`, `10X (Stress test)`.
-- **Top Ticker Marquee**: Live scrolling tape featuring global indices (SPX, NDX, DJI, VIX, US10Y, DXY) and major equity benchmarks.
-
-### 2. Multi-Timeframe Interactive Chart Engine
-- **Japanese Candlestick (OHLC)**: Sharp volume-backed price discovery bars.
-- **Neon Area Mode**: High-intensity luminescent cyan line with vertical gradient telemetry.
-- **Neural Forecast Cones & Fan Overlays**: Forward-projected Bayesian uncertainty cones with stepped opacity bands (`rgba(0, 210, 255, 0.16)` to `0.06`), mean vector trajectory, and 30-day projected alpha.
-- **Target Strike Vectors**: Dotted 1px neon trails terminating in sharp crosshair nodes marking target profit and stop-loss boundaries.
-- **Technical Indicators**: 20 SMA (Cyan) & 50 EMA (Violet) with interactive crosshair HUD tooltips.
-
-### 3. Quantitative Risk & Cockpit Telemetry
-- **Net Portfolio Equity & Buying Power**: Real-time asset valuation with cash allocation percentages.
-- **Unrealized vs Realized P&L**: Live gain/loss calculations, return on cost basis, and closed-trade audit records.
-- **Quant Risk Metrics**: Beta vs SPY benchmark, Sharpe Ratio, Sortino Ratio, and Daily Value-at-Risk (VaR 95%).
-- **Neural Model Regime**: Real-time AI inference status (`BULLISH EXPANSION`, `CORRECTION ABSORPTION`) with confidence ratings.
-
-### 4. Direct Market Access (DMA) Execution Pad & Order Book
-- **Level-2 Depth Ladder**: 10-level real-time bid/ask order book with proportional depth shading and dynamic spread calculations.
-- **Fast Execution Pad**: Instant `BUY (LONG)` and `SELL (SHORT)` with quick-fill percentage allocations (`25%`, `50%`, `75%`, `MAX CASH`).
-- **Comprehensive Order Modal**: Full order router with custom share quantities and automated cost calculations.
-
-### 5. Sentinel Price Alerts
-- Set upper resistance (`>=`) or lower stop (`<=`) price triggers for any tracked instrument.
-- Audio-visual alert warning system with Web Audio synthesized alarms when thresholds are breached.
-
-### 6. Portfolio Presets & Data Portability
-- **Built-in Presets**:
-  - `AI & Semiconductor Alpha` (NVDA, PLTR, MSFT, AMD, AAPL, COIN, BTC)
-  - `Balanced Macro Shield` (SPY, QQQ, AAPL, AMZN)
-  - `High-Beta Quant Momentum` (COIN, TSLA, BTC/USD, ETH/USD, PLTR)
-  - `Clean Slate` ($50,000 cash for manual construction)
-- **Local Persistence**: Automatic saving to browser `localStorage`.
-- **Export & Import**: Download complete JSON portfolio backups or chronological CSV audit logs.
-
-### 7. Cyberpunk Web Audio Synthesizer
-- Built-in Web Audio API synthesizer generating real-time telemetry clicks, order execution whooshes, and sentinel breach alarms (no audio files needed).
-- Toggle switch (`SFX: ON / OFF`) in the top navigation bar.
-
----
-
-## 🎨 Adherence to Cyber Terminal Neon Design System
-
-- **Zero Roundedness**: Strict `0px` border-radius enforced across all buttons, panels, tables, chips, inputs, and modals.
-- **Machined Angular Aesthetics**: 90-degree perimeters and 45-degree tactical chamfers.
-- **Photonic Color Palette**:
-  - Void Canvas: `#090D14`
-  - Substrate Panels: `#0D131F`
-  - Elevated Cards: `#141C2E`
-  - Algorithmic Core: Electric Violet (`#A855F7`)
-  - Neural Forecast: Electric Cyan (`#00D2FF`)
-  - Alpha Bullish: Neon Emerald (`#00F5A0`)
-  - Bearish Risk: Neon Crimson (`#FF3366`)
-  - Volatility Sentinel: Neon Magenta (`#EC4899`)
-- **Typography**: `Space Grotesk` for geometric modernism headers; `Space Mono` for all tabular financial quotations and telemetry.
+Design: zero border-radius, Space Grotesk + Space Mono, violet/cyan/emerald/crimson on a near-black canvas.

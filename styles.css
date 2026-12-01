@@ -1594,3 +1594,23 @@ h1, h2, h3, h4, .headline {
   border: 1px solid var(--border-medium);
   color: var(--secondary-cyan);
 }
+
+/* ---------------------------------------------------------------------------
+   AUTH MODAL
+--------------------------------------------------------------------------- */
+.auth-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+.auth-tabs .btn.active {
+  color: var(--secondary-cyan);
+  border-color: var(--secondary-cyan);
+  box-shadow: 0 0 8px rgba(0, 229, 255, 0.25);
+}
+.auth-status {
+  min-height: 16px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.auth-status.error { color: var(--volatility-magenta); }
+.auth-status.ok { color: var(--secondary-cyan); }
+.auth-note { font-size: 10px; color: var(--text-dim); margin-top: 10px; }
+#btnAccount.connected { color: var(--secondary-cyan); border-color: var(--secondary-cyan); }
