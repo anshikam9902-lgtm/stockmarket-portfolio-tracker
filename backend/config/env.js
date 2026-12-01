@@ -34,7 +34,7 @@ module.exports = {
     bcryptRounds: int(process.env.BCRYPT_ROUNDS, 12),
     // Comma-separated list of allowed browser origins. Requests without an
     // Origin header (curl, Postman, server-to-server) are always allowed.
-    corsOrigins: (process.env.CORS_ORIGIN || 'http://localhost:3000,http://localhost:5173')
+    corsOrigins: (process.env.CORS_ORIGIN || 'http://localhost:3000,http://localhost:5173,http://localhost:8080,http://127.0.0.1:8080')
         .split(',')
         .map((origin) => origin.trim())
         .filter(Boolean),

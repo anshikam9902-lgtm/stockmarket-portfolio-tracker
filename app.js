@@ -45,6 +45,13 @@
     });
   }
 
+  // Escape a value before it is placed inside an HTML template string.
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
   // ---------------------------------------------------------------------------
   // AUDIO SYNTHESIZER (Web Audio API Cyberpunk Telemetry Feedback)
   // ---------------------------------------------------------------------------
@@ -177,7 +184,16 @@
       candles.push({ timestamp, open, high, low, close, volume });
       current = close;
     }
-    candles[candles.length - 1].close = basePrice;
+    // Rescale the whole series so it ends exactly at the live price. Overwriting
+    // only the last close left that candle's open/high/low unchanged and produced
+    // one oversized candle at the right edge of the chart.
+    const scale = basePrice / candles[candles.length - 1].close;
+    candles.forEach((c) => {
+      c.open *= scale;
+      c.high *= scale;
+      c.low *= scale;
+      c.close *= scale;
+    });
     return candles;
   }
 
@@ -192,6 +208,7 @@
     tech: {
       name: 'AI & Semiconductor Alpha',
       cash: 34500.00,
+      realizedPL: 18450.00,
       holdings: [
         { symbol: 'NVDA', shares: 350, avgCost: 118.40, targetWeight: 25 },
         { symbol: 'PLTR', shares: 800, avgCost: 38.50, targetWeight: 15 },
@@ -211,6 +228,7 @@
     macro: {
       name: 'Balanced Macro Shield',
       cash: 65000.00,
+      realizedPL: 0,
       holdings: [
         { symbol: 'SPY', shares: 240, avgCost: 540.00, targetWeight: 35 },
         { symbol: 'QQQ', shares: 180, avgCost: 460.50, targetWeight: 30 },
@@ -225,6 +243,7 @@
     quant: {
       name: 'High-Beta Quant Momentum',
       cash: 21000.00,
+      realizedPL: 0,
       holdings: [
         { symbol: 'COIN', shares: 320, avgCost: 240.50, targetWeight: 20 },
         { symbol: 'TSLA', shares: 280, avgCost: 215.00, targetWeight: 20 },
@@ -242,6 +261,94 @@
   // APP STATE MANAGEMENT
   // ---------------------------------------------------------------------------
   const STORAGE_KEY = 'CYBER_TERMINAL_PORTFOLIO_V4';
+
+  // ---------------------------------------------------------------------------
+  // INPUT VALIDATION (imported files and saved data are untrusted)
+  // ---------------------------------------------------------------------------
+  const TX_TYPES = ['BUY', 'SELL', 'DEPOSIT', 'WITHDRAW'];
+  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+  // Own-property check: plain `MARKET_SYMBOLS[x]` is also truthy for 'constructor', 'toString', ...
+  const isKnownSymbol = (s) => typeof s === 'string' && Object.prototype.hasOwnProperty.call(MARKET_SYMBOLS, s);
+
+  /**
+   * Returns a clean { cash, realizedPL, holdings, transactions } object, or null
+   * if anything is malformed. Only known symbols and plain numbers are accepted,
+   * so nothing from an imported file can end up as HTML or script.
+   * `realizedPL` / `transactions` are null when the input did not contain them.
+   */
+  function sanitizePortfolio(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (!isNum(raw.cash) || raw.cash < 0 || !Array.isArray(raw.holdings)) return null;
+
+    const holdings = [];
+    const seen = new Set();
+    for (const h of raw.holdings) {
+      if (!h || !isKnownSymbol(h.symbol) || seen.has(h.symbol)) return null;
+      if (!isNum(h.shares) || h.shares <= 0 || !isNum(h.avgCost) || h.avgCost <= 0) return null;
+      seen.add(h.symbol);
+      holdings.push({
+        symbol: h.symbol,
+        shares: h.shares,
+        avgCost: h.avgCost,
+        targetWeight: isNum(h.targetWeight) ? Math.min(100, Math.max(0, h.targetWeight)) : 0
+      });
+    }
+
+    let transactions = null;
+    if (raw.transactions !== undefined) {
+      if (!Array.isArray(raw.transactions)) return null;
+      transactions = [];
+      for (const t of raw.transactions) {
+        if (!t || typeof t.id !== 'string' || !/^[A-Z]{3}-\d{1,12}$/.test(t.id)) return null;
+        if (!TX_TYPES.includes(t.type)) return null;
+        const knownSymbol = t.symbol === 'USD' || isKnownSymbol(t.symbol);
+        if (!knownSymbol || !isNum(t.shares) || !isNum(t.price) || !isNum(t.total)) return null;
+        transactions.push({
+          id: t.id,
+          symbol: t.symbol,
+          type: t.type,
+          shares: t.shares,
+          price: t.price,
+          total: t.total,
+          date: String(t.date ?? '').slice(0, 40),
+          status: t.status === 'SETTLED' ? 'SETTLED' : 'FILLED'
+        });
+      }
+    }
+
+    return {
+      cash: raw.cash,
+      realizedPL: isNum(raw.realizedPL) ? raw.realizedPL : null,
+      holdings,
+      transactions
+    };
+  }
+
+  function sanitizeAlerts(list) {
+    if (!Array.isArray(list)) return null;
+    return list
+      .filter((a) => a && isKnownSymbol(a.symbol) &&
+        (a.condition === '>=' || a.condition === '<=') && isNum(a.target) && a.target > 0)
+      .map((a) => ({
+        id: String(a.id ?? '').slice(0, 20),
+        symbol: a.symbol,
+        condition: a.condition,
+        target: a.target,
+        active: a.active !== false,
+        triggered: !!a.triggered
+      }));
+  }
+
+  // Next unused order id for a prefix ("ORD" / "CSH"): previous max + 1, so ids
+  // never collide (the old random 4-digit ids did after ~100 orders).
+  function nextOrderId(prefix) {
+    let max = 1000;
+    AppState.transactions.forEach((t) => {
+      const m = /^([A-Z]{3})-(\d+)$/.exec(String(t.id));
+      if (m && m[1] === prefix) max = Math.max(max, parseInt(m[2], 10));
+    });
+    return `${prefix}-${max + 1}`;
+  }
 
   const AppState = {
     selectedSymbol: 'NVDA',
@@ -269,12 +376,13 @@
     ],
     eventLogs: [
       { time: '14:28:10.042', text: 'TERMINAL READY: Synapse Quant Kernel v4.8.2 Initialized', type: 'neural' },
-      { time: '14:28:11.190', text: 'MARKET FEED: Real-time high-frequency telemetry connected (RTT: 4ms)', type: 'neural' },
+      { time: '14:28:11.190', text: 'MARKET FEED: Simulated price feed started (demo data, not live quotes)', type: 'neural' },
       { time: '14:28:12.840', text: 'NVDA: Neural model confidence elevated to 97.4% (Bullish breakout)', type: 'bull' }
     ],
 
     save() {
       try {
+        if (isApi()) { savePrefs(); return; }   // trades live on the server, not here
         const payload = {
           cash: this.cash,
           realizedPL: this.realizedPL,
@@ -296,14 +404,18 @@
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          this.cash = typeof parsed.cash === 'number' ? parsed.cash : 34500.00;
-          this.realizedPL = typeof parsed.realizedPL === 'number' ? parsed.realizedPL : 18450.00;
-          this.holdings = Array.isArray(parsed.holdings) && parsed.holdings.length ? parsed.holdings : PRESETS.tech.holdings;
-          this.transactions = Array.isArray(parsed.transactions) ? parsed.transactions : PRESETS.tech.transactions;
-          if (Array.isArray(parsed.alerts)) this.alerts = parsed.alerts;
-          if (parsed.selectedSymbol && MARKET_SYMBOLS[parsed.selectedSymbol]) this.selectedSymbol = parsed.selectedSymbol;
+          // Saved data is validated too, so a previously stored bad import cannot run.
+          const clean = sanitizePortfolio(parsed);
+          if (!clean) throw new Error('stored portfolio failed validation');
+          this.cash = clean.cash;
+          this.realizedPL = clean.realizedPL ?? 0;
+          this.holdings = clean.holdings;
+          this.transactions = clean.transactions ?? [];
+          const cleanAlerts = sanitizeAlerts(parsed.alerts);
+          if (cleanAlerts) this.alerts = cleanAlerts;
+          if (isKnownSymbol(parsed.selectedSymbol)) this.selectedSymbol = parsed.selectedSymbol;
           if (typeof parsed.soundEnabled === 'boolean') this.soundEnabled = parsed.soundEnabled;
-          if (parsed.activeCurrency && CURRENCIES[parsed.activeCurrency]) activeCurrency = parsed.activeCurrency;
+          if (typeof parsed.activeCurrency === 'string' && Object.prototype.hasOwnProperty.call(CURRENCIES, parsed.activeCurrency)) activeCurrency = parsed.activeCurrency;
           return;
         }
       } catch (e) {}
@@ -314,6 +426,7 @@
       if (!PRESETS[key]) return;
       const preset = PRESETS[key];
       this.cash = preset.cash;
+      this.realizedPL = preset.realizedPL ?? 0;
       this.holdings = JSON.parse(JSON.stringify(preset.holdings));
       this.transactions = JSON.parse(JSON.stringify(preset.transactions));
       this.save();
@@ -327,6 +440,320 @@
       renderEventStream();
     }
   };
+
+  // ---------------------------------------------------------------------------
+  // ACCOUNT MODE: trades live on the backend; the demo keeps everything locally
+  // ---------------------------------------------------------------------------
+  // The backend stores BUY/SELL transactions only. Holdings, average cost and
+  // realised P/L come from GET /api/portfolio. Cash is NOT stored server-side:
+  // it is derived here as  starting capital + deposits - withdrawals - buys + sells
+  // (deposits/withdrawals and the starting capital stay in this browser).
+  const Session = { mode: 'local', user: null };
+  const isApi = () => Session.mode === 'api';
+  const DEMO_FLAG = 'SYNAPSE_DEMO_CHOSEN';
+  const DEFAULT_STARTING_CASH = 100000;
+
+  let serverTxs = [];                       // server trades, in display shape
+  let cashStore = { startingCash: DEFAULT_STARTING_CASH, adjustments: [] };
+  let prefTargets = {};                     // saved rebalance target weights
+  let demoLoaded = false;
+  let orderInFlight = false;
+
+  const prefsKey = () => `SYNAPSE_PREFS_V1_${Session.user._id}`;
+  const cashKey = () => `SYNAPSE_CASH_V1_${Session.user._id}`;
+
+  function savePrefs() {
+    try {
+      const targets = {};
+      AppState.holdings.forEach((h) => { targets[h.symbol] = h.targetWeight; });
+      localStorage.setItem(prefsKey(), JSON.stringify({
+        alerts: AppState.alerts,
+        targets,
+        selectedSymbol: AppState.selectedSymbol,
+        soundEnabled: AppState.soundEnabled,
+        activeCurrency
+      }));
+    } catch (e) { /* storage unavailable: prefs just won't persist */ }
+  }
+
+  function loadPrefs() {
+    prefTargets = {};
+    try {
+      const p = JSON.parse(localStorage.getItem(prefsKey()) || 'null');
+      if (!p || typeof p !== 'object') return;
+      const alerts = sanitizeAlerts(p.alerts);
+      if (alerts) AppState.alerts = alerts;
+      if (p.targets && typeof p.targets === 'object') {
+        for (const [sym, w] of Object.entries(p.targets)) {
+          if (isKnownSymbol(sym) && isNum(w)) prefTargets[sym] = Math.min(100, Math.max(0, w));
+        }
+      }
+      if (isKnownSymbol(p.selectedSymbol)) AppState.selectedSymbol = p.selectedSymbol;
+      if (typeof p.soundEnabled === 'boolean') AppState.soundEnabled = p.soundEnabled;
+      if (typeof p.activeCurrency === 'string' && Object.prototype.hasOwnProperty.call(CURRENCIES, p.activeCurrency)) activeCurrency = p.activeCurrency;
+    } catch (e) { /* ignore corrupt prefs */ }
+  }
+
+  function loadCashStore() {
+    cashStore = { startingCash: DEFAULT_STARTING_CASH, adjustments: [] };
+    try {
+      const p = JSON.parse(localStorage.getItem(cashKey()) || 'null');
+      if (p && isNum(p.startingCash) && p.startingCash >= 0 && Array.isArray(p.adjustments)) {
+        cashStore = {
+          startingCash: p.startingCash,
+          adjustments: p.adjustments
+            .filter((a) => a && (a.type === 'DEPOSIT' || a.type === 'WITHDRAW') && isNum(a.amount) && a.amount > 0 && isNum(a.ts))
+            .map((a) => ({ id: String(a.id).slice(0, 20), type: a.type, amount: a.amount, ts: a.ts }))
+        };
+      }
+    } catch (e) { /* ignore corrupt data */ }
+  }
+
+  function saveCashStore() {
+    try { localStorage.setItem(cashKey(), JSON.stringify(cashStore)); } catch (e) { /* ignore */ }
+  }
+
+  function toDisplayTx(t) {
+    const ts = new Date(t.tradeDate ?? t.createdAt).getTime();
+    return {
+      id: `TX-${String(t._id).slice(-6).toUpperCase()}`,
+      serverId: t._id,
+      symbol: t.tickerSymbol,
+      type: t.transactionType,
+      shares: t.quantity,
+      price: t.executionPrice,
+      total: t.quantity * t.executionPrice,
+      date: new Date(ts).toLocaleString(),
+      ts,
+      status: 'FILLED'
+    };
+  }
+
+  // Merge server trades + local cash entries into the audit ledger and re-derive cash.
+  function rebuildLedger() {
+    let cash = cashStore.startingCash;
+    const rows = [];
+    serverTxs.forEach((t) => {
+      cash += t.type === 'SELL' ? t.total : -t.total;
+      rows.push(t);
+    });
+    cashStore.adjustments.forEach((a) => {
+      cash += a.type === 'DEPOSIT' ? a.amount : -a.amount;
+      rows.push({
+        id: a.id, symbol: 'USD', type: a.type, shares: 1, price: a.amount, total: a.amount,
+        date: new Date(a.ts).toLocaleString(), ts: a.ts, status: 'SETTLED'
+      });
+    });
+    rows.sort((a, b) => b.ts - a.ts);
+    AppState.transactions = rows;
+    AppState.cash = cash;
+  }
+
+  async function syncFromServer() {
+    const [txs, portfolio] = await Promise.all([Api.getAllTransactions(), Api.getPortfolio()]);
+    const keep = new Map(AppState.holdings.map((h) => [h.symbol, h.targetWeight]));
+    AppState.holdings = portfolio.holdings.map((h) => ({
+      symbol: h.tickerSymbol,
+      shares: h.quantity,
+      avgCost: h.averageCost,
+      targetWeight: keep.get(h.tickerSymbol) ?? prefTargets[h.tickerSymbol] ?? 15
+    }));
+    AppState.realizedPL = portfolio.summary.realizedPL;
+    serverTxs = txs.map(toDisplayTx);
+    rebuildLedger();
+  }
+
+  function refreshAllViews() {
+    const cs = document.getElementById('currencySelector');
+    if (cs) cs.value = activeCurrency;
+    selectSymbol(AppState.selectedSymbol);
+    updateCockpitMetrics();
+    updateHoldingsTable(true);
+    renderWatchlist();
+    renderAlerts();
+    if (AppState.activeDeckPane === 'paneRebalance') renderRebalanceMatrix();
+    if (AppState.activeDeckPane === 'paneDividend') renderDividendRadar();
+    updateAccountButton();
+  }
+
+  // Switch to account mode. Nothing is changed unless the server data loads.
+  async function enterApiMode(user) {
+    const previous = { mode: Session.mode, user: Session.user };
+    Session.mode = 'api';
+    Session.user = user;
+    try {
+      loadCashStore();
+      loadPrefs();
+      await syncFromServer();
+    } catch (e) {
+      Session.mode = previous.mode;
+      Session.user = previous.user;
+      throw e;
+    }
+    refreshAllViews();
+  }
+
+  function logout() {
+    Api.clearSession();
+    try { sessionStorage.removeItem(DEMO_FLAG); } catch (e) { /* ignore */ }
+    location.reload(); // clears every in-memory trace of the account
+  }
+
+  function startDemo() {
+    if (!demoLoaded) {
+      AppState.load();
+      demoLoaded = true;
+    }
+    try { sessionStorage.setItem(DEMO_FLAG, '1'); } catch (e) { /* ignore */ }
+    closeModal('authModal');
+    refreshAllViews();
+  }
+
+  async function resetApiPortfolio() {
+    if (!confirm('DELETE ALL YOUR TRADES FROM THE SERVER? This cannot be undone.')) return;
+    try {
+      const txs = await Api.getAllTransactions();
+      // Remove SELLs first so no BUY is deleted while a later SELL still depends on it.
+      const ordered = [...txs.filter((t) => t.transactionType === 'SELL'), ...txs.filter((t) => t.transactionType === 'BUY')];
+      for (const t of ordered) await Api.deleteTransaction(t._id);
+      cashStore = { startingCash: DEFAULT_STARTING_CASH, adjustments: [] };
+      saveCashStore();
+      await syncFromServer();
+      refreshAllViews();
+      closeModal('presetsModal');
+      showToast('ACCOUNT RESET: ALL TRADES DELETED');
+    } catch (e) {
+      alert(`Reset failed: ${e.message}`);
+      try { await syncFromServer(); refreshAllViews(); } catch (e2) { /* keep current view */ }
+    }
+  }
+
+  // ---- account button + sign-in modal ---------------------------------------
+  function updateAccountButton() {
+    const btn = document.getElementById('btnAccount');
+    if (!btn) return;
+    if (isApi()) {
+      btn.textContent = `👤 ${String(Session.user.fullName || Session.user.email).slice(0, 16).toUpperCase()} ▸ LOGOUT`;
+      btn.title = `Signed in as ${Session.user.email}. Click to log out.`;
+      btn.classList.add('connected');
+    } else {
+      btn.textContent = 'DEMO MODE ▸ SIGN IN';
+      btn.title = 'Demo data is stored only in this browser. Click to sign in.';
+      btn.classList.remove('connected');
+    }
+  }
+
+  function setAuthStatus(msg, kind = '') {
+    const el = document.getElementById('authStatus');
+    if (!el) return;
+    el.textContent = msg;
+    el.className = `auth-status ${kind}`.trim();
+  }
+
+  function setAuthBusy(busy) {
+    ['authName', 'authEmail', 'authPassword', 'authRisk', 'btnAuthSubmit', 'authTabLogin', 'authTabRegister'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = busy;
+    });
+  }
+
+  function setupAuthUI() {
+    const $ = (id) => document.getElementById(id);
+    let tab = 'login';
+
+    const setTab = (t) => {
+      tab = t;
+      const reg = t === 'register';
+      $('authTabLogin').classList.toggle('active', !reg);
+      $('authTabRegister').classList.toggle('active', reg);
+      $('authNameGroup').style.display = reg ? '' : 'none';
+      $('authRiskGroup').style.display = reg ? '' : 'none';
+      $('authPasswordHint').style.display = reg ? '' : 'none';
+      $('authPassword').autocomplete = reg ? 'new-password' : 'current-password';
+      $('btnAuthSubmit').textContent = reg ? 'CREATE ACCOUNT' : 'SIGN IN';
+      setAuthStatus('');
+    };
+
+    $('authTabLogin').addEventListener('click', () => setTab('login'));
+    $('authTabRegister').addEventListener('click', () => setTab('register'));
+    $('authServerNote').textContent = `Server: ${Api.base}`;
+
+    $('authForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = $('authEmail').value.trim();
+      const password = $('authPassword').value;
+      const fullName = $('authName').value.trim();
+
+      if (!email || !password) return setAuthStatus('Enter your email and password.', 'error');
+      if (tab === 'register') {
+        if (!fullName) return setAuthStatus('Enter your full name.', 'error');
+        if (password.length < 8) return setAuthStatus('Password must be at least 8 characters.', 'error');
+      }
+
+      setAuthBusy(true);
+      setAuthStatus(tab === 'register' ? 'Creating account…' : 'Signing in…');
+      try {
+        const user = tab === 'register'
+          ? await Api.register({ fullName, email, password, risk_preference: $('authRisk').value || undefined })
+          : await Api.login({ email, password });
+        setAuthStatus('Loading your portfolio…', 'ok');
+        await enterApiMode(user);
+        $('authPassword').value = '';
+        setAuthStatus('');
+        try { sessionStorage.removeItem(DEMO_FLAG); } catch (err) { /* ignore */ }
+        closeModal('authModal');
+        showToast(`SIGNED IN: ${user.email}`);
+      } catch (err) {
+        // Signed in but the portfolio failed to load: don't stay half-logged-in.
+        if (!isApi()) Api.clearSession();
+        setAuthStatus(err.message, 'error');
+      } finally {
+        setAuthBusy(false);
+      }
+    });
+
+    $('btnAuthDemo').addEventListener('click', startDemo);
+
+    $('btnAccount').addEventListener('click', () => {
+      if (isApi()) {
+        if (confirm('Log out? Your trades stay saved on the server.')) logout();
+      } else {
+        setTab('login');
+        setAuthStatus('');
+        openModal('authModal');
+      }
+    });
+
+    updateAccountButton();
+  }
+
+  async function bootstrapSession(resume) {
+    if (resume) {
+      openModal('authModal');
+      setAuthBusy(true);
+      setAuthStatus('Restoring your session…');
+      try {
+        const user = await Api.me();
+        await enterApiMode(user);
+        setAuthStatus('');
+        closeModal('authModal');
+        showToast(`WELCOME BACK: ${user.email}`);
+      } catch (e) {
+        setAuthStatus(e.status === 401 ? 'Your session has expired. Please sign in again.' : e.message, 'error');
+      } finally {
+        setAuthBusy(false);
+      }
+    } else {
+      let demo = false;
+      try { demo = sessionStorage.getItem(DEMO_FLAG) === '1'; } catch (e) { /* ignore */ }
+      if (!demo) openModal('authModal');
+    }
+    // From here on, an expired token mid-session sends the user back to sign-in.
+    Api.onSessionExpired = () => {
+      showToast('SESSION EXPIRED. PLEASE SIGN IN AGAIN');
+      setTimeout(() => location.reload(), 1200);
+    };
+  }
 
   // ---------------------------------------------------------------------------
   // REAL-TIME SIMULATION & MARKET TICK ENGINE
@@ -495,6 +922,8 @@
       if (h.sector === 'Semiconductors' || h.sector === 'Automotive / Robotics') highVolWeight += h.weight * 0.7;
     });
     const weightedBeta = 1.05 + (highVolWeight / 100) * 0.65;
+    // ILLUSTRATIVE ONLY: these risk numbers are simple formulas for the demo UI,
+    // not computed from historical returns (see the README and the card tooltips).
     const sharpe = Math.max(1.1, 2.38 + (totalGainPct > 15 ? 0.4 : -0.2));
     const sortino = sharpe * 1.28;
     const varPct = 1.45 + (weightedBeta - 1.0) * 0.8;
@@ -785,7 +1214,7 @@
 
         tr.innerHTML = `
           <td>
-            <div style="font-weight:700; color:var(--text-primary); cursor:pointer;" onclick="window.selectSymbol('${h.symbol}')">${h.symbol}</div>
+            <div style="font-weight:700; color:var(--text-primary); cursor:pointer;" onclick="window.selectSymbol('${esc(h.symbol)}')">${esc(h.symbol)}</div>
             <div style="font-size:10px; color:var(--text-dim);">${h.name}</div>
           </td>
           <td>
@@ -812,8 +1241,8 @@
           </td>
           <td>
             <div style="display:flex; gap:4px;">
-              <button class="btn btn-bullish btn-sm" onclick="window.openOrderModal('${h.symbol}', 'BUY')">BUY</button>
-              <button class="btn btn-bearish btn-sm" onclick="window.openOrderModal('${h.symbol}', 'SELL')">SELL</button>
+              <button class="btn btn-bullish btn-sm" onclick="window.openOrderModal('${esc(h.symbol)}', 'BUY')">BUY</button>
+              <button class="btn btn-bearish btn-sm" onclick="window.openOrderModal('${esc(h.symbol)}', 'SELL')">SELL</button>
             </div>
           </td>
         `;
@@ -1493,26 +1922,26 @@
     }
   }
 
-  function executeAutoRebalance() {
+  async function executeAutoRebalance() {
     const stats = calculatePortfolioStats();
     let rebalancedCount = 0;
 
-    stats.holdings.forEach(h => {
+    for (const h of stats.holdings) {
       const targetWeight = h.targetWeight || 15;
       const targetValue = stats.netWorth * (targetWeight / 100);
       const deltaDollars = targetValue - h.posValue;
       const sharesToTrade = Math.abs(Math.round(deltaDollars / h.currentPrice));
 
       if (sharesToTrade > 0 && Math.abs(deltaDollars) > 300) {
+        let res = null;
         if (deltaDollars > 0 && AppState.cash >= deltaDollars) {
-          executeOrder(h.symbol, 'BUY', sharesToTrade);
-          rebalancedCount++;
+          res = await executeOrder(h.symbol, 'BUY', sharesToTrade);
         } else if (deltaDollars < 0 && h.shares >= sharesToTrade) {
-          executeOrder(h.symbol, 'SELL', sharesToTrade);
-          rebalancedCount++;
+          res = await executeOrder(h.symbol, 'SELL', sharesToTrade);
         }
+        if (res && res.success) rebalancedCount++;
       }
-    });
+    }
 
     showToast(`REBALANCE COMPLETE: ${rebalancedCount} orders automatically executed`);
     AppState.logEvent(`DMA OPTIMIZER: Rebalance completed across ${rebalancedCount} assets`, 'bull');
@@ -1715,8 +2144,65 @@
   // ---------------------------------------------------------------------------
   // ORDER EXECUTION ENGINE
   // ---------------------------------------------------------------------------
-  function executeOrder(symbol, type, shares) {
-    const stock = MARKET_SYMBOLS[symbol];
+  // Shared by the local and API paths after a trade has been recorded.
+  function afterTradeRefresh() {
+    AppState.save();
+    updateCockpitMetrics();
+    updateHoldingsTable(true);
+    renderWatchlist();
+    if (AppState.activeDeckPane === 'paneRebalance') renderRebalanceMatrix();
+    if (AppState.activeDeckPane === 'paneDividend') renderDividendRadar();
+  }
+
+  async function executeOrder(symbol, type, shares) {
+    if (!isApi()) return executeOrderLocal(symbol, type, shares);
+
+    const stock = isKnownSymbol(symbol) ? MARKET_SYMBOLS[symbol] : null;
+    if (!stock) return { success: false, msg: 'Unknown Instrument' };
+    shares = parseFloat(shares);
+    if (!Number.isFinite(shares) || shares <= 0 || shares > 1e9) return { success: false, msg: 'Invalid share quantity' };
+    if (type !== 'BUY' && type !== 'SELL') return { success: false, msg: 'Invalid order type' };
+    if (orderInFlight) return { success: false, msg: 'Another order is still being processed' };
+
+    const executionPrice = stock.price;
+    const totalCost = shares * executionPrice;
+    if (type === 'BUY' && totalCost > AppState.cash) {
+      return { success: false, msg: `Insufficient Buying Power. Required: ${formatMoney(totalCost)}, Available: ${formatMoney(AppState.cash)}` };
+    }
+
+    orderInFlight = true;
+    const realizedBefore = AppState.realizedPL;
+    try {
+      // The server is the authority on whether a SELL is allowed (position check).
+      await Api.addTransaction({
+        tickerSymbol: symbol,
+        transactionType: type,
+        quantity: shares,
+        executionPrice,
+        tradeDate: new Date().toISOString()
+      });
+      await syncFromServer();
+    } catch (e) {
+      return { success: false, msg: e.message };
+    } finally {
+      orderInFlight = false;
+    }
+
+    if (type === 'BUY') {
+      AppState.logEvent(`EXECUTED: BUY ${shares} ${symbol} @ ${formatMoney(executionPrice)} [Total: ${formatMoney(totalCost)}]`, 'bull');
+      showToast(`SUCCESS: BOUGHT ${shares} ${symbol} @ ${formatMoney(executionPrice)}`);
+    } else {
+      const gain = AppState.realizedPL - realizedBefore;
+      AppState.logEvent(`EXECUTED: SELL ${shares} ${symbol} @ ${formatMoney(executionPrice)} [Realized P&L: ${gain >= 0 ? '+' : ''}${formatMoney(gain)}]`, gain >= 0 ? 'bull' : 'risk');
+      showToast(`SUCCESS: SOLD ${shares} ${symbol} @ ${formatMoney(executionPrice)}`);
+    }
+    AudioFX.orderExecuted();
+    afterTradeRefresh();
+    return { success: true };
+  }
+
+  function executeOrderLocal(symbol, type, shares) {
+    const stock = isKnownSymbol(symbol) ? MARKET_SYMBOLS[symbol] : null;
     if (!stock) return { success: false, msg: 'Unknown Instrument' };
 
     shares = parseFloat(shares);
@@ -1746,7 +2232,7 @@
         });
       }
 
-      const orderId = `ORD-${Math.floor(1000 + Math.random() * 9000)}`;
+      const orderId = nextOrderId('ORD');
       AppState.transactions.unshift({
         id: orderId,
         symbol,
@@ -1778,7 +2264,7 @@
         AppState.holdings = AppState.holdings.filter(h => h.symbol !== symbol);
       }
 
-      const orderId = `ORD-${Math.floor(1000 + Math.random() * 9000)}`;
+      const orderId = nextOrderId('ORD');
       AppState.transactions.unshift({
         id: orderId,
         symbol,
@@ -1811,10 +2297,24 @@
     amount = parseFloat(amount);
     if (isNaN(amount) || amount <= 0) return { success: false, msg: 'Invalid amount' };
 
+    if (isApi()) {
+      if (type !== 'DEPOSIT' && type !== 'WITHDRAW') return { success: false, msg: 'Invalid operation' };
+      if (type === 'WITHDRAW' && amount > AppState.cash) {
+        return { success: false, msg: `Withdrawal exceeds available cash balance of ${formatMoney(AppState.cash)}` };
+      }
+      cashStore.adjustments.push({ id: nextOrderId('CSH'), type, amount, ts: Date.now() });
+      saveCashStore();
+      rebuildLedger();
+      AppState.logEvent(type === 'DEPOSIT' ? `CASH DEPOSIT: +${formatMoney(amount)} added to Buying Power` : `CASH WITHDRAWAL: -${formatMoney(amount)} withdrawn`, type === 'DEPOSIT' ? 'bull' : 'risk');
+      showToast(type === 'DEPOSIT' ? `CASH DEPOSITED: +${formatMoney(amount)}` : `CASH WITHDRAWN: -${formatMoney(amount)}`);
+      updateCockpitMetrics();
+      return { success: true };
+    }
+
     if (type === 'DEPOSIT') {
       AppState.cash += amount;
       AppState.transactions.unshift({
-        id: `CSH-${Math.floor(1000 + Math.random() * 9000)}`,
+        id: nextOrderId('CSH'),
         symbol: 'USD',
         type: 'DEPOSIT',
         shares: 1,
@@ -1832,7 +2332,7 @@
       }
       AppState.cash -= amount;
       AppState.transactions.unshift({
-        id: `CSH-${Math.floor(1000 + Math.random() * 9000)}`,
+        id: nextOrderId('CSH'),
         symbol: 'USD',
         type: 'WITHDRAW',
         shares: 1,
@@ -1885,8 +2385,8 @@
       html += `
         <div class="alert-item ${alt.triggered ? 'triggered' : ''}">
           <div>
-            <strong style="color:var(--text-primary);">${alt.symbol}</strong>
-            <span class="mono-num" style="color:var(--secondary-cyan); margin-left:4px;">${alt.condition} ${formatMoney(alt.target)}</span>
+            <strong style="color:var(--text-primary);">${esc(alt.symbol)}</strong>
+            <span class="mono-num" style="color:var(--secondary-cyan); margin-left:4px;">${esc(alt.condition)} ${formatMoney(alt.target)}</span>
             <div style="font-size:9px; color:${alt.triggered ? 'var(--volatility-magenta)' : 'var(--text-dim)'};">
               ${alt.triggered ? '● TRIGGER HIT (1m ago)' : '● MONITORING 100Hz'}
             </div>
@@ -1910,7 +2410,7 @@
       html += `
         <div class="stream-item ${evt.type}">
           <span class="stream-time">[${evt.time}]</span>
-          <span>${evt.text}</span>
+          <span>${esc(evt.text)}</span>
         </div>
       `;
     });
@@ -1934,13 +2434,13 @@
       const isBuy = tx.type === 'BUY' || tx.type === 'DEPOSIT';
       html += `
         <tr>
-          <td class="mono-num" style="color:var(--text-dim);">${tx.id}</td>
-          <td><strong style="color:var(--text-primary);">${tx.symbol}</strong></td>
-          <td><span class="tag-badge ${isBuy ? 'tag-emerald' : 'tag-crimson'}">${tx.type}</span></td>
+          <td class="mono-num" style="color:var(--text-dim);">${esc(tx.id)}</td>
+          <td><strong style="color:var(--text-primary);">${esc(tx.symbol)}</strong></td>
+          <td><span class="tag-badge ${isBuy ? 'tag-emerald' : 'tag-crimson'}">${esc(tx.type)}</span></td>
           <td class="mono-num">${formatNumber(tx.shares, 4)}</td>
           <td class="mono-num">${formatMoney(tx.price)}</td>
           <td class="mono-num" style="font-weight:700;">${formatMoney(tx.total)}</td>
-          <td style="color:var(--text-dim); font-size:10px;">${tx.date}</td>
+          <td style="color:var(--text-dim); font-size:10px;">${esc(tx.date)}</td>
         </tr>
       `;
     });
@@ -1980,18 +2480,23 @@
   function importPortfolioJSON(fileContent) {
     try {
       const parsed = JSON.parse(fileContent);
-      if (typeof parsed.cash === 'number' && Array.isArray(parsed.holdings)) {
-        AppState.cash = parsed.cash;
-        AppState.holdings = parsed.holdings;
-        if (Array.isArray(parsed.transactions)) AppState.transactions = parsed.transactions;
-        if (typeof parsed.realizedPL === 'number') AppState.realizedPL = parsed.realizedPL;
+      const clean = sanitizePortfolio(parsed);
+      if (clean) {
+        AppState.cash = clean.cash;
+        AppState.holdings = clean.holdings;
+        if (clean.transactions) AppState.transactions = clean.transactions;
+        if (clean.realizedPL !== null) AppState.realizedPL = clean.realizedPL;
+        const cleanAlerts = sanitizeAlerts(parsed.alerts);
+        if (cleanAlerts) AppState.alerts = cleanAlerts;
         AppState.save();
         updateCockpitMetrics();
         updateHoldingsTable(true);
         renderWatchlist();
+        renderAlerts();
         showToast('PORTFOLIO RESTORED SUCCESSFULLY');
         return true;
       }
+      showToast('ERROR: FILE REJECTED (UNKNOWN SYMBOL OR INVALID VALUE)');
     } catch (e) {
       showToast('ERROR: INVALID JSON STRUCTURE');
     }
@@ -2009,7 +2514,7 @@
       toast.className = 'terminal-toast';
       document.body.appendChild(toast);
     }
-    toast.innerHTML = `<span style="color:var(--secondary-cyan);">[TELEMETRY]</span> <span>${msg}</span>`;
+    toast.innerHTML = `<span style="color:var(--secondary-cyan);">[TELEMETRY]</span> <span>${esc(msg)}</span>`;
     toast.classList.add('show');
     clearTimeout(toast._timeout);
     toast._timeout = setTimeout(() => {
@@ -2068,7 +2573,18 @@
   // INITIALIZATION & EVENT LISTENERS
   // ---------------------------------------------------------------------------
   function initDOMBindings() {
-    AppState.load();
+    setupAuthUI();
+    // If a login token is stored, don't flash demo data before the real data loads.
+    const resumeSession = Api.hasSession();
+    if (resumeSession) {
+      AppState.cash = 0;
+      AppState.realizedPL = 0;
+      AppState.holdings = [];
+      AppState.transactions = [];
+    } else {
+      AppState.load();
+      demoLoaded = true;
+    }
 
     // Currency Switcher
     const currSelect = document.getElementById('currencySelector');
@@ -2079,7 +2595,7 @@
         AppState.save();
         updateCockpitMetrics();
         updateHoldingsTable(true);
-        updateWatchlistPrices();
+        renderWatchlist();
         renderOrderBook();
         renderMainChart();
         showToast(`BASE CURRENCY SWITCHED: ${activeCurrency}`);
@@ -2213,20 +2729,20 @@
     // Fast Execution Order Pad
     const btnFastBuy = document.getElementById('btnFastBuy');
     if (btnFastBuy) {
-      btnFastBuy.addEventListener('click', () => {
+      btnFastBuy.addEventListener('click', async () => {
         const shares = parseFloat(document.getElementById('fastOrderShares')?.value || 0);
         const sym = AppState.selectedSymbol;
-        const res = executeOrder(sym, 'BUY', shares);
+        const res = await executeOrder(sym, 'BUY', shares);
         if (!res.success) alert(res.msg);
       });
     }
 
     const btnFastSell = document.getElementById('btnFastSell');
     if (btnFastSell) {
-      btnFastSell.addEventListener('click', () => {
+      btnFastSell.addEventListener('click', async () => {
         const shares = parseFloat(document.getElementById('fastOrderShares')?.value || 0);
         const sym = AppState.selectedSymbol;
-        const res = executeOrder(sym, 'SELL', shares);
+        const res = await executeOrder(sym, 'SELL', shares);
         if (!res.success) alert(res.msg);
       });
     }
@@ -2278,6 +2794,7 @@
     window.addEventListener('keydown', (e) => {
       // Don't trigger if user is actively typing in an input
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+      if (document.getElementById('authModal')?.classList.contains('open')) return;
 
       if (e.key === 'b' || e.key === 'B') {
         openOrderModal(AppState.selectedSymbol, 'BUY');
@@ -2292,7 +2809,7 @@
       } else if (e.key === '?') {
         openModal('hotkeysModal');
       } else if (e.key === 'Escape') {
-        document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
+        document.querySelectorAll('.modal-backdrop').forEach(m => { if (m.dataset.locked !== 'true') m.classList.remove('open'); });
       }
     });
 
@@ -2318,13 +2835,33 @@
     });
 
     setSimSpeed(1);
+
+    bootstrapSession(resumeSession);
+  }
+
+  // NYSE/NASDAQ regular hours: Mon-Fri 09:30-16:00 US Eastern (holidays not modelled).
+  function updateMarketStatus(now) {
+    const el = document.getElementById('marketStatus');
+    if (!el) return;
+    let open = false;
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23'
+      }).formatToParts(now);
+      const get = (t) => parts.find((p) => p.type === t)?.value;
+      const minutes = parseInt(get('hour'), 10) * 60 + parseInt(get('minute'), 10);
+      open = !['Sat', 'Sun'].includes(get('weekday')) && minutes >= 9 * 60 + 30 && minutes < 16 * 60;
+    } catch (e) { /* no Intl timezone support: leave as closed */ }
+    el.textContent = `${open ? 'OPEN' : 'CLOSED'} (NYSE/NASDAQ) · SIM PRICES`;
+    el.className = open ? 'val-up' : 'val-down';
   }
 
   function updateClockHUD() {
     const el = document.getElementById('liveMarketClock');
     if (!el) return;
     const now = new Date();
-    el.textContent = `${now.toISOString().split('T')[0]} ${now.toTimeString().split(' ')[0]} UTC`;
+    el.textContent = `${now.toISOString().replace('T', ' ').slice(0, 19)} UTC`;
+    updateMarketStatus(now);
   }
 
   // ---------------------------------------------------------------------------
@@ -2340,11 +2877,11 @@
 
     const btnSubmitOrder = document.getElementById('btnSubmitModalOrder');
     if (btnSubmitOrder) {
-      btnSubmitOrder.addEventListener('click', () => {
+      btnSubmitOrder.addEventListener('click', async () => {
         const sym = document.getElementById('modalOrderSymbol')?.value;
         const type = document.getElementById('modalOrderType')?.value;
         const shares = document.getElementById('modalOrderShares')?.value;
-        const res = executeOrder(sym, type, shares);
+        const res = await executeOrder(sym, type, shares);
         if (res.success) {
           closeModal('orderModal');
         } else {
@@ -2414,7 +2951,7 @@
 
     document.querySelectorAll('.modal-backdrop').forEach(modal => {
       modal.addEventListener('click', (e) => {
-        if (e.target === modal) {
+        if (e.target === modal && modal.dataset.locked !== 'true') {
           modal.classList.remove('open');
         }
       });
@@ -2464,6 +3001,11 @@
     openModal('orderModal');
   };
   window.loadPreset = function (key) {
+    if (isApi()) {
+      closeModal('presetsModal');
+      showToast('PRESETS ARE DEMO-ONLY. LOG OUT TO USE THEM');
+      return;
+    }
     AppState.loadPreset(key);
     updateCockpitMetrics();
     updateHoldingsTable(true);
@@ -2471,7 +3013,8 @@
     closeModal('presetsModal');
     showToast(`LOADED PRESET: ${PRESETS[key]?.name}`);
   };
-  window.resetPortfolio = function () {
+  window.resetPortfolio = async function () {
+    if (isApi()) { await resetApiPortfolio(); return; }
     if (confirm('RESET ALL DATA? This will wipe your positions and reset to initial factory state.')) {
       localStorage.removeItem(STORAGE_KEY);
       AppState.cash = 50000.00;
@@ -2491,6 +3034,12 @@
   window.handleImportJSON = function (event) {
     const file = event.target.files[0];
     if (!file) return;
+    if (isApi()) {
+      event.target.value = '';
+      closeModal('exportModal');
+      showToast('IMPORT IS DISABLED WHILE SIGNED IN (TRADES LIVE ON THE SERVER)');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = function (e) {
       importPortfolioJSON(e.target.result);

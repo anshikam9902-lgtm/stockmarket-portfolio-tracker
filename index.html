@@ -30,13 +30,13 @@
       <div class="telemetry-cluster">
         <div class="telemetry-item">
           <span class="live-pulse"></span>
-          <span>MARKET: <strong class="val-up">OPEN (NYSE/NASDAQ)</strong></span>
+          <span>MARKET: <strong class="val-up" id="marketStatus">OPEN (NYSE/NASDAQ) · SIM PRICES</strong></span>
         </div>
         <div class="telemetry-item">
           <span>TIME: <strong id="liveMarketClock" class="mono-num">2026-11-17 16:30:00 UTC</strong></span>
         </div>
         <div class="telemetry-item">
-          <span>LATENCY: <strong class="val-neutral">4ms</strong></span>
+          <span>LATENCY: <strong class="val-neutral" title="Simulated value">4ms (SIM)</strong></span>
         </div>
         <div class="telemetry-item">
           <span>ENGINE: <strong class="val-violet">NEURAL-V4</strong></span>
@@ -62,6 +62,7 @@
         </div>
 
         <button class="btn btn-ghost btn-sm" id="btnToggleSFX">SFX: ON</button>
+        <button class="btn btn-ghost btn-sm" id="btnAccount" title="Sign in to save trades on the server">DEMO MODE</button>
         <button class="btn btn-ghost btn-sm" id="btnOpenHotkeysModal" title="Shortcut: ?">HOTKEYS</button>
         <button class="btn btn-ghost btn-sm" id="btnOpenPresetsModal">PRESETS</button>
         <button class="btn btn-ghost btn-sm" id="btnOpenExportModal">EXPORT/IMPORT</button>
@@ -73,7 +74,7 @@
 
     <!-- Scrolling Real-Time Marquee Ticker Tape -->
     <div class="ticker-tape">
-      <div class="ticker-label">LIVE FEED // 100Hz</div>
+      <div class="ticker-label" title="Prices are simulated random walks, not live market quotes">SIM FEED // 100Hz</div>
       <div class="ticker-track" id="tickerMarqueeTrack">
         <!-- Populated dynamically via JS -->
       </div>
@@ -91,7 +92,7 @@
       <div class="cockpit-card primary-metric">
         <div class="cockpit-header">
           <span class="cockpit-label">NET PORTFOLIO VALUE</span>
-          <span class="tag-badge tag-violet">LIVE EQUITY</span>
+          <span class="tag-badge tag-violet" title="Valued at simulated prices">SIM EQUITY</span>
         </div>
         <div class="cockpit-value mono-num" id="metricNetWorth">$0.00</div>
         <div class="cockpit-sub" id="metricDayGain">
@@ -125,7 +126,7 @@
       <div class="cockpit-card risk-metric">
         <div class="cockpit-header">
           <span class="cockpit-label">QUANT RISK TELEMETRY</span>
-          <span class="tag-badge tag-crimson">VAR & BETA</span>
+          <span class="tag-badge tag-crimson" title="Illustrative estimates from formulas on this page (sector weights, day move). Not calculated from historical returns.">ESTIMATE</span>
         </div>
         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:6px; margin: 4px 0;">
           <div>
@@ -147,7 +148,7 @@
       <div class="cockpit-card neural-metric">
         <div class="cockpit-header">
           <span class="cockpit-label">NEURAL MODEL REGIME</span>
-          <span class="tag-badge tag-cyan">AI INFERENCE</span>
+          <span class="tag-badge tag-cyan" title="Demo label chosen from today's portfolio move. There is no AI model behind it.">DEMO MODEL</span>
         </div>
         <div class="cockpit-value" style="font-size:18px; color:var(--secondary-cyan);" id="metricNeuralRegime">
           BULLISH EXPANSION
@@ -909,7 +910,54 @@
     </div>
   </div>
 
+  <!-- Modal: Sign in / Create account (blocks the terminal until a choice is made) -->
+  <div class="modal-backdrop" id="authModal" data-locked="true">
+    <div class="modal-container" style="max-width:440px;">
+      <div class="modal-header">
+        <span class="modal-title">🔐 SYNAPSE ACCOUNT</span>
+      </div>
+      <div class="modal-body">
+        <div class="auth-tabs">
+          <button type="button" class="btn btn-ghost btn-sm active" id="authTabLogin">SIGN IN</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="authTabRegister">CREATE ACCOUNT</button>
+        </div>
+        <div class="auth-status" id="authStatus" role="status" aria-live="polite"></div>
+        <form id="authForm" novalidate>
+          <div class="order-form-group" id="authNameGroup" style="display:none;">
+            <label for="authName">FULL NAME</label>
+            <input type="text" id="authName" class="terminal-input" maxlength="100" autocomplete="name">
+          </div>
+          <div class="order-form-group">
+            <label for="authEmail">EMAIL</label>
+            <input type="email" id="authEmail" class="terminal-input" maxlength="254" autocomplete="username">
+          </div>
+          <div class="order-form-group">
+            <label for="authPassword">PASSWORD <span id="authPasswordHint" style="display:none;">(MIN 8 CHARACTERS)</span></label>
+            <input type="password" id="authPassword" class="terminal-input" maxlength="72" autocomplete="current-password">
+          </div>
+          <div class="order-form-group" id="authRiskGroup" style="display:none;">
+            <label for="authRisk">RISK PREFERENCE</label>
+            <select id="authRisk" class="terminal-select">
+              <option value="">NOT SET</option>
+              <option value="LOW">LOW</option>
+              <option value="MODERATE">MODERATE</option>
+              <option value="HIGH">HIGH</option>
+            </select>
+          </div>
+          <button type="submit" class="btn btn-primary" id="btnAuthSubmit" style="width:100%; margin-top:8px;">SIGN IN</button>
+        </form>
+        <div class="auth-note" id="authServerNote"></div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <span class="auth-note" style="margin:0;">Trades are saved to your account on the server.</span>
+        <button type="button" class="btn btn-ghost" id="btnAuthDemo" title="No account: uses sample data stored only in this browser">USE DEMO MODE</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts -->
+  <script src="config.js"></script>
+  <script src="api.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

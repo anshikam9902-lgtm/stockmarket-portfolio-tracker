@@ -14,9 +14,14 @@ const tickerSymbol = z
     .toUpperCase()
     .regex(/^[A-Z0-9.&^=/-]{1,20}$/, 'Invalid ticker symbol');
 
+// ISO 8601 only (2026-11-17 or 2026-11-17T09:30:00Z). Without this, anything
+// JavaScript's Date can guess at (e.g. "1" or "Nov 5") would be accepted.
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+
 const tradeDate = z
     .string()
     .trim()
+    .regex(ISO_DATE, 'tradeDate must be an ISO date (e.g. 2026-11-17 or 2026-11-17T09:30:00Z)')
     .pipe(z.coerce.date({ error: 'tradeDate must be a valid date (e.g. 2026-11-17)' }))
     .refine((d) => d.getTime() <= Date.now() + DAY_MS, 'tradeDate cannot be in the future');
 

@@ -23,7 +23,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 def main():
     os.chdir(DIRECTORY)
-    with socketserver.TCPServer(("", PORT), Handler) as httpd:
+    # Bind to localhost only: this is a dev server and should not be reachable from the network.
+    with socketserver.TCPServer(("127.0.0.1", PORT), Handler) as httpd:
         url = f"http://localhost:{PORT}"
         print(f"============================================================")
         print(f"  SYNAPSE // QUANT TERMINAL v4.8.2-PROD")
